@@ -232,7 +232,7 @@ export default function PlayerView({
             <div className="field">
               <span>{t(lang, 'pickColor')}</span>
               <div className="color-picker">
-                {MARKER_COLORS.map((c) => (
+                {MARKER_COLORS.slice(0, 7).map((c) => (
                   <button
                     key={c}
                     type="button"
