@@ -27,7 +27,7 @@ export const MIN_PLAYERS = 3;
 export const CANVAS_WIDTH = 1000;
 export const CANVAS_HEIGHT = 750;
 
-export const LOBBY_URL = 'https://hariz.co.uk';
+export const LOBBY_URL = 'https://boardroomarcade.com';
 
 export function pickDistinctColor(usedColors = [], preferredColor = null) {
   const normalizedUsed = new Set(usedColors.map((c) => String(c || '').toLowerCase()));
