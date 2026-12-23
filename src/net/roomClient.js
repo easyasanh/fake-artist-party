@@ -53,6 +53,7 @@ export class ClientNetwork {
     name,
     color,
     waitForHost = false,
+    fromLobby = false,
     onStatusChange,
     onState,
     onKicked,
@@ -63,7 +64,7 @@ export class ClientNetwork {
     this.playerId = playerId;
     this.name = name;
     this.color = color;
-    this.waitForHost = waitForHost;
+    this.waitForHost = Boolean(waitForHost || fromLobby);
     this.onStatusChange = onStatusChange;
     this.onState = onState;
     this.onKicked = onKicked;
@@ -71,6 +72,7 @@ export class ClientNetwork {
 
     this.destroyed = false;
     this.unsubs = [];
+    this.lastMetaCreatedAt = null;
 
     this._handleVisibility = () => {
       if (document.visibilityState === 'visible' && !this.destroyed) {
@@ -91,7 +93,7 @@ export class ClientNetwork {
 
     try {
       const metaRef = ref(db, `${this.roomPath}/meta`);
-      const maxAttempts = this.waitForHost ? 12 : 3;
+      const maxAttempts = this.waitForHost ? 24 : 3;
       let exists = false;
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -102,7 +104,7 @@ export class ClientNetwork {
           break;
         }
         if (attempt < maxAttempts - 1) {
-          await delay(650);
+          await delay(750);
         }
       }
 
@@ -124,6 +126,16 @@ export class ClientNetwork {
         }
       });
       this.unsubs.push(unsubConn);
+
+      const unsubMeta = onValue(metaRef, (mSnap) => {
+        if (this.destroyed) return;
+        const meta = mSnap.val();
+        if (meta?.createdAt && meta.createdAt !== this.lastMetaCreatedAt) {
+          this.lastMetaCreatedAt = meta.createdAt;
+          this._announcePresence();
+        }
+      });
+      this.unsubs.push(unsubMeta);
 
       const viewRef = ref(db, `${this.roomPath}/views/${this.playerId}`);
       const unsubView = onValue(viewRef, (vSnap) => {

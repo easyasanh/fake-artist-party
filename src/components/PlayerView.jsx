@@ -105,6 +105,10 @@ export default function PlayerView({
         setGameState(null);
       },
       onReturnLobby: (msg) => {
+        if (window.location.search.includes('embed=1') || window.parent !== window) {
+          window.parent.postMessage({ type: 'HARIZ_RETURN_LOBBY' }, '*');
+          return;
+        }
         const base = msg?.lobbyUrl || LOBBY_URL;
         const targetRoom = msg?.roomCode || cleanCode;
         const myColor = colorRef.current || playerColor;
