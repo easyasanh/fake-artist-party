@@ -212,7 +212,6 @@ export default function PlayerView({
                 type="text"
                 value={roomCode}
                 onChange={(e) => setRoomCode(e.target.value.toUpperCase().slice(0, 6))}
-                placeholder={t(lang, 'roomCodePlaceholder')}
                 autoCapitalize="characters"
                 autoCorrect="off"
                 required
@@ -226,7 +225,6 @@ export default function PlayerView({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value.slice(0, 18))}
-                placeholder={t(lang, 'namePlaceholder')}
                 required
               />
             </label>
@@ -560,7 +558,6 @@ export default function PlayerView({
                     type="text"
                     value={guessText}
                     onChange={(e) => setGuessText(e.target.value.slice(0, 60))}
-                    placeholder={t(lang, 'guessPlaceholder')}
                     autoFocus
                     required
                   />
