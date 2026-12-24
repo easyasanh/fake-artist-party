@@ -63,7 +63,7 @@ export const TRANSLATIONS = {
     yourName: 'Your Name',
     namePlaceholder: '',
     roomCodePlaceholder: '4-letter code',
-    pickColor: 'Marker Color',
+    pickColor: 'Marker Colour',
     joinRoom: 'Join Game',
     joining: 'Joining room...',
     roomNotFound: 'Room not found. Check the code on the big screen.',

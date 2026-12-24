@@ -1682,9 +1682,23 @@ html, body, #root {
 .is-embedded .host-topbar__left > button,
 .is-embedded .host-header > button:first-child,
 .is-embedded .host-header-actions > button:last-child,
+.is-embedded .brand-inline,
+.is-embedded .host-topbar__right,
 .is-embedded .btn-back-lobby,
 .is-embedded .back-lobby-btn,
 .is-embedded .exit-btn {
+  display: none !important;
+}
+
+.is-embedded .host-topbar {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin-bottom: 0.4rem !important;
+  min-height: 0 !important;
+}
+
+.is-embedded .host-topbar:not(:has(.round-badge)) {
   display: none !important;
 }
 
