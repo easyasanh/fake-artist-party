@@ -191,6 +191,10 @@ export default function HostView({
       );
     }
 
+    if (window.self !== window.top) {
+      window.parent.postMessage({ type: 'HARIZ_RETURN_LOBBY' }, '*');
+      return;
+    }
     setTimeout(() => {
       window.location.href = `${LOBBY_URL}/?host=1&room=${encodeURIComponent(
         roomCode
