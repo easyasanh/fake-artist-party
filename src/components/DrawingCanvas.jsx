@@ -1,5 +1,5 @@
 import React, { useRef, useState, useCallback } from 'react';
-import { CANVAS_WIDTH, CANVAS_HEIGHT } from '../game/constants';
+import { CANVAS_WIDTH, CANVAS_HEIGHT, sanitizeMarkerColor } from '../game/constants';
 
 // Ramer-Douglas-Peucker simplification for crisp, compact strokes
 function perpendicularDistance(pt, lineStart, lineEnd) {
@@ -65,12 +65,15 @@ export default function DrawingCanvas({
   strokeWidth = 10,
   className = '',
   highlightLatest = false,
+  highlightedPlayerId = null,
 }) {
   const svgRef = useRef(null);
   const drawingRef = useRef(false);
   const pointerIdRef = useRef(null);
   const livePointsRef = useRef([]);
   const [livePoints, setLivePoints] = useState(null);
+
+  const safeActiveColor = sanitizeMarkerColor(activeColor);
 
   const getSvgPoint = useCallback((e) => {
     const svg = svgRef.current;
@@ -112,7 +115,7 @@ export default function DrawingCanvas({
     const pts = livePointsRef.current;
     const prev = pts[pts.length - 1];
     const dist = Math.hypot(pt[0] - prev[0], pt[1] - prev[1]);
-    if (dist < 4.5) return; // Filter micro-jitter
+    if (dist < 2.2) return; // Filter micro-jitter while preserving short deliberate strokes
 
     pts.push(pt);
     setLivePoints([...pts]);
@@ -135,20 +138,18 @@ export default function DrawingCanvas({
     livePointsRef.current = [];
     setLivePoints(null);
 
-    if (raw.length < 2) {
-      // Allow a deliberate short dot/tap if they moved at least slightly, otherwise create a tiny dot
-      if (raw.length === 1) {
-        const [x, y] = raw[0];
-        onStrokeComplete?.([
-          [x, y],
-          [Math.min(CANVAS_WIDTH - 6, x + 2), Math.min(CANVAS_HEIGHT - 6, y + 2)],
-        ]);
-      }
+    // Ignore accidental stray taps (< 3 points or < 6px total path distance)
+    let totalDistance = 0;
+    for (let i = 1; i < raw.length; i++) {
+      totalDistance += Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1]);
+    }
+    if (raw.length < 3 || totalDistance < 6) {
       return;
     }
 
     const simplified = simplifyRDP(raw, 2.5);
     const rounded = simplified.map(([x, y]) => [Math.round(x), Math.round(y)]);
+    if (rounded.length < 2) return;
     onStrokeComplete?.(rounded);
   };
 
@@ -166,36 +167,55 @@ export default function DrawingCanvas({
         onPointerUp={finishStroke}
         onPointerCancel={finishStroke}
       >
-        {/* Subtle warm-cream paper grain / border */}
+        {/* Warm Cream paper surface */}
         <rect
           x="0"
           y="0"
           width={CANVAS_WIDTH}
           height={CANVAS_HEIGHT}
-          fill="#FAF7F0"
+          fill="#F4EBD9"
         />
-        {/* Faint artist guide dots in corners */}
-        <g opacity="0.14" fill="#94A3B8">
-          <circle cx="28" cy="28" r="3" />
-          <circle cx={CANVAS_WIDTH - 28} cy="28" r="3" />
-          <circle cx="28" cy={CANVAS_HEIGHT - 28} r="3" />
-          <circle cx={CANVAS_WIDTH - 28} cy={CANVAS_HEIGHT - 28} r="3" />
+        {/* Crisp artist registration dots in corners */}
+        <g opacity="0.2" fill="#111312">
+          <circle cx="28" cy="28" r="3.2" />
+          <circle cx={CANVAS_WIDTH - 28} cy="28" r="3.2" />
+          <circle cx="28" cy={CANVAS_HEIGHT - 28} r="3.2" />
+          <circle cx={CANVAS_WIDTH - 28} cy={CANVAS_HEIGHT - 28} r="3.2" />
         </g>
 
         {/* Committed strokes */}
         {strokes.map((stroke, idx) => {
           const isLatest = highlightLatest && idx === strokes.length - 1;
+          const isHighlighted =
+            Boolean(highlightedPlayerId) && stroke.playerId === highlightedPlayerId;
+          const isDimmed =
+            Boolean(highlightedPlayerId) && stroke.playerId !== highlightedPlayerId;
+          const safeStrokeColor = sanitizeMarkerColor(stroke.color);
+          const pathD = pointsToSvgPath(stroke.points);
           return (
-            <path
-              key={stroke.id || idx}
-              d={pointsToSvgPath(stroke.points)}
-              fill="none"
-              stroke={stroke.color}
-              strokeWidth={strokeWidth}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className={isLatest ? 'stroke-pop' : ''}
-            />
+            <g key={stroke.id || idx}>
+              {isHighlighted && (
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="#111312"
+                  strokeWidth={strokeWidth + 8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeOpacity="0.45"
+                />
+              )}
+              <path
+                d={pathD}
+                fill="none"
+                stroke={safeStrokeColor}
+                strokeWidth={isHighlighted ? strokeWidth + 3 : strokeWidth}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity={isDimmed ? 0.16 : 1}
+                className={isLatest ? 'stroke-pop' : ''}
+              />
+            </g>
           );
         })}
 
@@ -204,7 +224,7 @@ export default function DrawingCanvas({
           <path
             d={pointsToSvgPath(draftStroke)}
             fill="none"
-            stroke={activeColor}
+            stroke={safeActiveColor}
             strokeWidth={strokeWidth + 1}
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -218,7 +238,7 @@ export default function DrawingCanvas({
           <path
             d={pointsToSvgPath(livePoints)}
             fill="none"
-            stroke={activeColor}
+            stroke={safeActiveColor}
             strokeWidth={strokeWidth + 1}
             strokeLinecap="round"
             strokeLinejoin="round"

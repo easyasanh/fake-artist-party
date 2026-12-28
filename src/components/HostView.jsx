@@ -45,6 +45,7 @@ import {
   ROUND_OPTIONS,
   MIN_PLAYERS,
   LOBBY_URL,
+  sanitizeMarkerColor,
 } from '../game/constants';
 import { CATEGORIES, CATEGORY_MAP } from '../data/prompts';
 import { t } from '../i18n/translations';
@@ -56,6 +57,7 @@ export default function HostView({
   onLangChange,
   initialRoomCode = '',
   fromLobby = false,
+  isEmbedded = false,
 }) {
   const [roomCode] = useState(() =>
     initialRoomCode ? initialRoomCode.toUpperCase().trim() : generateRoomCode()
@@ -63,10 +65,14 @@ export default function HostView({
   const [gameState, setGameState] = useState(() => createInitialGameState(roomCode));
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [returningToLobby, setReturningToLobby] = useState(false);
+  const [hoveredPlayerId, setHoveredPlayerId] = useState(null);
 
   const netRef = useRef(null);
   const stateRef = useRef(gameState);
   stateRef.current = gameState;
+
+  const matchCounterRef = useRef(1);
+  const awardedMatchRef = useRef(null);
 
   const broadcastAll = useCallback((nextState) => {
     const net = netRef.current;
@@ -79,16 +85,43 @@ export default function HostView({
     }
   }, []);
 
-  const updateState = useCallback(
-    (updater) => {
-      setGameState((prev) => {
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        broadcastAll(next);
-        return next;
-      });
-    },
-    [broadcastAll]
-  );
+  // Pure state updater - broadcasting runs cleanly in useEffect below (React 19 safe)
+  const updateState = useCallback((updater) => {
+    setGameState((prev) => (typeof updater === 'function' ? updater(prev) : updater));
+  }, []);
+
+  useEffect(() => {
+    broadcastAll(gameState);
+  }, [gameState, broadcastAll]);
+
+  // Clear stroke hover highlight when phase changes
+  useEffect(() => {
+    setHoveredPlayerId(null);
+  }, [gameState.phase, gameState.roundNumber]);
+
+  // Trophy Board Wiring: emit ranked [3, 2, 1] trophy entries once per completed match
+  useEffect(() => {
+    if (gameState.phase !== 'game_over') return;
+    const matchId = `fakeartist-${roomCode}-${matchCounterRef.current}`;
+    if (awardedMatchRef.current === matchId) return;
+    awardedMatchRef.current = matchId;
+
+    const ranked = [...gameState.players]
+      .filter((p) => (p.score || 0) > 0)
+      .sort((a, b) => b.score - a.score);
+    const trophyPts = [3, 2, 1];
+    const topScore = ranked[0]?.score ?? 0;
+    const entries = ranked.slice(0, 3).map((p, idx) => ({
+      name: p.name,
+      color: sanitizeMarkerColor(p.color),
+      points: trophyPts[idx] || 1,
+      win: p.score === topScore && topScore > 0,
+    }));
+
+    if (entries.length > 0 && window.self !== window.top) {
+      window.parent.postMessage({ type: 'HARIZ_AWARD_POINTS', matchId, entries }, '*');
+    }
+  }, [gameState.phase, gameState.players, roomCode]);
 
   // Initialize HostNetwork and read lobby launch settings if applicable
   useEffect(() => {
@@ -156,32 +189,33 @@ export default function HostView({
     };
   }, [roomCode, fromLobby, initialRoomCode, updateState]);
 
-  // Generate QR code whenever roomCode or lang changes
+  // Generate QR code whenever roomCode or lang changes (skip when embedded)
   const joinUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
     roomCode
   )}&lang=${encodeURIComponent(lang)}`;
 
   useEffect(() => {
+    if (isEmbedded) return;
     QRCode.toDataURL(joinUrl, {
       width: 240,
       margin: 2,
-      color: { dark: '#0B0E17', light: '#FAF7F0' },
+      color: { dark: '#111312', light: '#F4EBD9' },
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => {});
-  }, [joinUrl]);
+  }, [joinUrl, isEmbedded]);
 
   const handleBackToLobby = async () => {
     if (returningToLobby) return;
     setReturningToLobby(true);
     const net = netRef.current;
-    const players = stateRef.current.players || [];
+    const currentPlayers = stateRef.current.players || [];
 
     await clearLobbyLaunch(roomCode);
 
     if (net) {
       await Promise.all(
-        players.map((p) =>
+        currentPlayers.map((p) =>
           net.sendToPlayerAsync(p.id, {
             type: 'RETURN_LOBBY',
             lobbyUrl: LOBBY_URL,
@@ -217,6 +251,11 @@ export default function HostView({
     }));
   };
 
+  const handlePlayAgain = () => {
+    matchCounterRef.current += 1;
+    updateState((prev) => resetToLobby(prev));
+  };
+
   const { phase, players, settings, currentRound, roundNumber, roundHistory } = gameState;
   const activeDrawerId = currentRound ? getActiveDrawerId(currentRound) : null;
   const activeDrawer = activeDrawerId
@@ -244,67 +283,90 @@ export default function HostView({
       )
     : 1;
 
+  const showTopbar = !isEmbedded || (phase !== 'lobby' && phase !== 'game_over');
+
+  // Build vote pairs for round_result ("Who voted for whom")
+  const voteEntries =
+    phase === 'round_result' && currentRound?.votes
+      ? Object.entries(currentRound.votes)
+          .map(([voterId, suspectId]) => ({
+            voter: players.find((p) => p.id === voterId),
+            suspect: players.find((p) => p.id === suspectId),
+          }))
+          .filter((item) => item.voter && item.suspect)
+      : [];
+
   return (
-    <div className="host-shell">
-      {/* Persistent Top Bar */}
-      <header className="host-topbar">
-        <div className="host-topbar__left">
-          <div className="brand-inline">
-            <span className="brand-inline__icon">
-              <Palette size={20} />
-            </span>
-            <span className="brand-inline__title">{t(lang, 'appTitle')}</span>
+    <div className={`host-shell ${isEmbedded ? 'host-shell--embedded' : ''}`}>
+      {/* Persistent Top Bar (compact round/category strip when embedded) */}
+      {showTopbar && (
+        <header className="host-topbar">
+          <div className="host-topbar__left">
+            {!isEmbedded && (
+              <div className="brand-inline">
+                <span className="brand-inline__icon">
+                  <Palette size={20} />
+                </span>
+                <span className="brand-inline__title">{t(lang, 'appTitle')}</span>
+              </div>
+            )}
+
+            {!isEmbedded && (
+              <div className="room-badge">
+                <span className="room-badge__label">{t(lang, 'roomCode')}</span>
+                <strong className="room-badge__code">{roomCode}</strong>
+              </div>
+            )}
+
+            {phase !== 'lobby' && phase !== 'game_over' && (
+              <div className="round-badge">
+                {t(lang, 'roundOf', { current: roundNumber, total: settings.rounds })}
+              </div>
+            )}
+
+            {catInfo && phase !== 'lobby' && phase !== 'game_over' && (
+              <div className="category-chip category-chip--lg">{categoryLabel}</div>
+            )}
           </div>
 
-          <div className="room-badge">
-            <span className="room-badge__label">{t(lang, 'roomCode')}</span>
-            <strong className="room-badge__code">{roomCode}</strong>
-          </div>
-
-          {phase !== 'lobby' && phase !== 'game_over' && (
-            <div className="round-badge">
-              {t(lang, 'roundOf', { current: roundNumber, total: settings.rounds })}
+          {!isEmbedded && (
+            <div className="host-topbar__right">
+              <LangToggle lang={lang} onChange={onLangChange} />
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={handleBackToLobby}
+                disabled={returningToLobby}
+              >
+                <ArrowLeft size={16} />
+                {t(lang, 'backToLobby')}
+              </button>
             </div>
           )}
-
-          {catInfo && phase !== 'lobby' && phase !== 'game_over' && (
-            <div className="category-chip category-chip--lg">{categoryLabel}</div>
-          )}
-        </div>
-
-        <div className="host-topbar__right">
-          <LangToggle lang={lang} onChange={onLangChange} />
-          <button
-            type="button"
-            className="btn btn--ghost btn--sm"
-            onClick={handleBackToLobby}
-            disabled={returningToLobby}
-          >
-            <ArrowLeft size={16} />
-            {t(lang, 'backToLobby')}
-          </button>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* PHASE: LOBBY */}
       {phase === 'lobby' && (
-        <main className="host-lobby">
-          {/* Left Column: QR Join + Settings */}
+        <main className={`host-lobby ${isEmbedded ? 'host-lobby--embedded' : ''}`}>
+          {/* Left Column: QR Join (standalone only) + Settings */}
           <section className="host-lobby__left">
-            <div className="panel qr-panel">
-              <div className="qr-box">
-                {qrDataUrl ? (
-                  <img src={qrDataUrl} alt="QR Code" className="qr-img" />
-                ) : (
-                  <div className="qr-placeholder" />
-                )}
+            {!isEmbedded && (
+              <div className="panel qr-panel">
+                <div className="qr-box">
+                  {qrDataUrl ? (
+                    <img src={qrDataUrl} alt="QR Code" className="qr-img" />
+                  ) : (
+                    <div className="qr-placeholder" />
+                  )}
+                </div>
+                <div className="qr-info">
+                  <div className="eyebrow">{t(lang, 'scanToJoin')}</div>
+                  <div className="big-code">{roomCode}</div>
+                  <div className="join-url">{window.location.host}</div>
+                </div>
               </div>
-              <div className="qr-info">
-                <div className="eyebrow">{t(lang, 'scanToJoin')}</div>
-                <div className="big-code">{roomCode}</div>
-                <div className="join-url">{window.location.host}</div>
-              </div>
-            </div>
+            )}
 
             <div className="panel settings-panel">
               <div className="panel-title">
@@ -396,11 +458,10 @@ export default function HostView({
                   <div
                     key={p.id}
                     className={`player-chip ${!p.connected ? 'is-offline' : ''}`}
-                    style={{ borderColor: `${p.color}66` }}
                   >
                     <span
                       className="marker-dot marker-dot--lg"
-                      style={{ backgroundColor: p.color }}
+                      style={{ backgroundColor: sanitizeMarkerColor(p.color) }}
                     />
                     <span className="player-chip__name">{p.name}</span>
                     {!p.connected && (
@@ -447,22 +508,14 @@ export default function HostView({
 
           <aside className="host-stage__sidebar">
             {/* Active Drawer Spotlight */}
-            <div
-              className="panel spotlight-card"
-              style={
-                activeDrawer
-                  ? {
-                      borderColor: activeDrawer.color,
-                      boxShadow: `0 0 36px ${activeDrawer.color}28`,
-                    }
-                  : undefined
-              }
-            >
+            <div className="panel spotlight-card">
               <div className="eyebrow">{t(lang, 'nowDrawing')}</div>
               <div className="spotlight-player">
                 <span
                   className="marker-dot marker-dot--xl"
-                  style={{ backgroundColor: activeDrawer?.color || '#94A3B8' }}
+                  style={{
+                    backgroundColor: sanitizeMarkerColor(activeDrawer?.color || '#2563EB'),
+                  }}
                 />
                 <span className="spotlight-player__name">
                   {activeDrawer?.name || '...'}
@@ -499,6 +552,7 @@ export default function HostView({
                 {currentRound.turnOrder.map((id) => {
                   const p = players.find((pl) => pl.id === id);
                   if (!p) return null;
+                  const safeColor = sanitizeMarkerColor(p.color);
                   const isCurrent = id === activeDrawerId;
                   const strokesByPlayer = currentRound.strokes.filter(
                     (s) => s.playerId === id
@@ -507,11 +561,10 @@ export default function HostView({
                     <div
                       key={id}
                       className={`queue-item ${isCurrent ? 'is-active' : ''}`}
-                      style={isCurrent ? { borderColor: p.color } : undefined}
                     >
                       <span
                         className="marker-dot"
-                        style={{ backgroundColor: p.color }}
+                        style={{ backgroundColor: safeColor }}
                       />
                       <span className="queue-item__name">{p.name}</span>
                       <div className="stroke-pips">
@@ -524,7 +577,7 @@ export default function HostView({
                               }`}
                               style={
                                 i < strokesByPlayer
-                                  ? { backgroundColor: p.color }
+                                  ? { backgroundColor: safeColor }
                                   : undefined
                               }
                             />
@@ -544,22 +597,31 @@ export default function HostView({
       {phase === 'voting' && currentRound && (
         <main className="host-stage">
           <div className="host-stage__canvas">
-            <DrawingCanvas strokes={currentRound.strokes} strokeWidth={10} />
+            <DrawingCanvas
+              strokes={currentRound.strokes}
+              strokeWidth={10}
+              highlightedPlayerId={hoveredPlayerId}
+            />
           </div>
 
           <aside className="host-stage__sidebar">
             <div className="panel vote-panel">
               <div className="vote-panel__head">
-                <Vote size={26} className="text-accent" />
-                <h2>{t(lang, 'votePhaseTitle')}</h2>
-                <p className="muted">{t(lang, 'votePhaseSub')}</p>
+                <div className="vote-panel__title-row">
+                  <Vote size={22} className="text-accent" />
+                  <h2>{t(lang, 'votePhaseTitle')}</h2>
+                </div>
+                <p className="muted small-text">{t(lang, 'votePhaseSub')}</p>
               </div>
 
-              <div className="vote-progress-pill">
-                {t(lang, 'votesCast', {
-                  done: Object.keys(currentRound.votes || {}).length,
-                  total: currentRound.turnOrder.length,
-                })}
+              <div className="vote-progress-row">
+                <div className="vote-progress-pill">
+                  {t(lang, 'votesCast', {
+                    done: Object.keys(currentRound.votes || {}).length,
+                    total: currentRound.turnOrder.length,
+                  })}
+                </div>
+                <span className="hover-hint">{t(lang, 'hoverStrokesHint')}</span>
               </div>
 
               <div className="queue-list">
@@ -567,11 +629,19 @@ export default function HostView({
                   const p = players.find((pl) => pl.id === id);
                   if (!p) return null;
                   const hasVoted = Boolean(currentRound.votes?.[id]);
+                  const isHovered = hoveredPlayerId === id;
                   return (
-                    <div key={id} className={`queue-item ${hasVoted ? 'is-voted' : ''}`}>
+                    <div
+                      key={id}
+                      className={`queue-item queue-item--hoverable ${
+                        hasVoted ? 'is-voted' : ''
+                      } ${isHovered ? 'is-hovered' : ''}`}
+                      onMouseEnter={() => setHoveredPlayerId(id)}
+                      onMouseLeave={() => setHoveredPlayerId(null)}
+                    >
                       <span
                         className="marker-dot"
-                        style={{ backgroundColor: p.color }}
+                        style={{ backgroundColor: sanitizeMarkerColor(p.color) }}
                       />
                       <span className="queue-item__name">{p.name}</span>
                       {hasVoted ? (
@@ -606,7 +676,7 @@ export default function HostView({
           <aside className="host-stage__sidebar">
             <div className="panel judge-panel">
               <div className="caught-banner">
-                <AlertTriangle size={24} />
+                <AlertTriangle size={22} />
                 <span>{t(lang, 'caughtTitle')}</span>
               </div>
 
@@ -614,7 +684,7 @@ export default function HostView({
                 <div className="fake-reveal-big">
                   <span
                     className="marker-dot marker-dot--xl"
-                    style={{ backgroundColor: fakeArtist.color }}
+                    style={{ backgroundColor: sanitizeMarkerColor(fakeArtist.color) }}
                   />
                   <div>
                     <div className="fake-reveal-big__name">{fakeArtist.name}</div>
@@ -696,7 +766,11 @@ export default function HostView({
       {phase === 'round_result' && currentRound && (
         <main className="host-stage">
           <div className="host-stage__canvas">
-            <DrawingCanvas strokes={currentRound.strokes} strokeWidth={10} />
+            <DrawingCanvas
+              strokes={currentRound.strokes}
+              strokeWidth={10}
+              highlightedPlayerId={hoveredPlayerId}
+            />
           </div>
 
           <aside className="host-stage__sidebar">
@@ -706,7 +780,7 @@ export default function HostView({
                   currentRound.outcome === 'real_won' ? 'real' : 'fake'
                 }`}
               >
-                <Sparkles size={20} />
+                <Sparkles size={18} />
                 <div>
                   <h3>
                     {currentRound.outcome === 'escaped'
@@ -725,13 +799,20 @@ export default function HostView({
                 </div>
               </div>
 
+              {currentRound.wasTie && (
+                <div className="tie-vote-banner">
+                  <AlertTriangle size={15} />
+                  <span>{t(lang, 'tieVoteBanner')}</span>
+                </div>
+              )}
+
               <div className="secret-reveal-box">
-                <div className="muted small-text">{t(lang, 'secretWordWas')}</div>
+                <div className="secret-reveal-box__label">{t(lang, 'secretWordWas')}</div>
                 <div className="secret-reveal-box__word">
                   {currentRound.prompt[lang] || currentRound.prompt.en}
                 </div>
                 {currentRound.prompt.en !== currentRound.prompt.fr && (
-                  <div className="muted small-text">
+                  <div className="secret-reveal-box__alt">
                     {lang === 'en'
                       ? `FR: ${currentRound.prompt.fr}`
                       : `EN: ${currentRound.prompt.en}`}
@@ -740,17 +821,28 @@ export default function HostView({
               </div>
 
               <div className="scoreboard-compact">
-                <div className="eyebrow">{t(lang, 'scoreboard')}</div>
+                <div className="scoreboard-compact__head">
+                  <span className="eyebrow">{t(lang, 'scoreboard')}</span>
+                  <span className="hover-hint">{t(lang, 'hoverStrokesHint')}</span>
+                </div>
                 <div className="score-list">
                   {sortedPlayers.map((p) => {
                     const delta = currentRound.pointsAwarded?.[p.id] || 0;
                     const votes = currentRound.voteCounts?.[p.id] || 0;
                     const isFake = p.id === currentRound.fakeArtistId;
+                    const isHovered = hoveredPlayerId === p.id;
                     return (
-                      <div key={p.id} className="score-row">
+                      <div
+                        key={p.id}
+                        className={`score-row score-row--hoverable ${
+                          isHovered ? 'is-hovered' : ''
+                        }`}
+                        onMouseEnter={() => setHoveredPlayerId(p.id)}
+                        onMouseLeave={() => setHoveredPlayerId(null)}
+                      >
                         <span
                           className="marker-dot"
-                          style={{ backgroundColor: p.color }}
+                          style={{ backgroundColor: sanitizeMarkerColor(p.color) }}
                         />
                         <span className="score-row__name">
                           {p.name}
@@ -768,12 +860,35 @@ export default function HostView({
                       </div>
                     );
                   })}
+
+                  {voteEntries.length > 0 && (
+                    <div className="vote-who-box">
+                      <div className="eyebrow">{t(lang, 'whoVotedWhom')}</div>
+                      <div className="vote-who-list">
+                        {voteEntries.map(({ voter, suspect }) => (
+                          <span key={voter.id} className="vote-who-chip">
+                            <span
+                              className="marker-dot marker-dot--sm"
+                              style={{ backgroundColor: sanitizeMarkerColor(voter.color) }}
+                            />
+                            <strong>{voter.name}</strong>
+                            <span className="vote-who-arrow">→</span>
+                            <span
+                              className="marker-dot marker-dot--sm"
+                              style={{ backgroundColor: sanitizeMarkerColor(suspect.color) }}
+                            />
+                            <span>{suspect.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <button
                 type="button"
-                className="btn btn--primary btn--xl btn--block"
+                className="btn btn--primary btn--lg btn--block result-next-btn"
                 onClick={() => updateState((prev) => advanceAfterRoundResult(prev))}
               >
                 {roundNumber >= settings.rounds
@@ -790,39 +905,43 @@ export default function HostView({
         <main className="host-gameover">
           <section className="panel podium-panel">
             <div className="podium-head">
-              <Trophy size={46} className="text-gold" />
+              <Trophy size={40} className="text-gold" />
               <h1>{t(lang, 'gameOverTitle')}</h1>
-              {sortedPlayers.length > 0 && (() => {
-                const topScore = sortedPlayers[0].score;
-                const winners = sortedPlayers.filter((p) => p.score === topScore);
-                return (
-                  <div className="winner-callout">
-                    <span className="eyebrow">
-                      {winners.length > 1
-                        ? t(lang, 'winnersLabel')
-                        : t(lang, 'winnerLabel')}
-                    </span>
-                    <div className="winner-names">
-                      {winners.map((w) => (
-                        <span key={w.id} className="winner-pill">
-                          <span
-                            className="marker-dot marker-dot--lg"
-                            style={{ backgroundColor: w.color }}
-                          />
-                          {w.name}
-                        </span>
-                      ))}
+              {sortedPlayers.length > 0 &&
+                (() => {
+                  const topScore = sortedPlayers[0].score;
+                  const winners = sortedPlayers.filter((p) => p.score === topScore);
+                  return (
+                    <div className="winner-callout">
+                      <span className="eyebrow">
+                        {winners.length > 1
+                          ? t(lang, 'winnersLabel')
+                          : t(lang, 'winnerLabel')}
+                      </span>
+                      <div className="winner-names">
+                        {winners.map((w) => (
+                          <span key={w.id} className="winner-pill">
+                            <span
+                              className="marker-dot marker-dot--lg"
+                              style={{ backgroundColor: sanitizeMarkerColor(w.color) }}
+                            />
+                            {w.name}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                );
-              })()}
+                  );
+                })()}
             </div>
 
             <div className="score-list score-list--final">
               {sortedPlayers.map((p, idx) => (
                 <div key={p.id} className="score-row">
                   <span className="rank-num">#{idx + 1}</span>
-                  <span className="marker-dot" style={{ backgroundColor: p.color }} />
+                  <span
+                    className="marker-dot"
+                    style={{ backgroundColor: sanitizeMarkerColor(p.color) }}
+                  />
                   <span className="score-row__name">{p.name}</span>
                   <span className="score-row__pts">
                     {p.score} {t(lang, 'pts')}
@@ -835,20 +954,22 @@ export default function HostView({
               <button
                 type="button"
                 className="btn btn--primary btn--lg"
-                onClick={() => updateState((prev) => resetToLobby(prev))}
+                onClick={handlePlayAgain}
               >
                 <RotateCcw size={18} />
                 {t(lang, 'playAgain')}
               </button>
-              <button
-                type="button"
-                className="btn btn--ghost btn--lg"
-                onClick={handleBackToLobby}
-                disabled={returningToLobby}
-              >
-                <ArrowLeft size={18} />
-                {t(lang, 'backToLobby')}
-              </button>
+              {!isEmbedded && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--lg"
+                  onClick={handleBackToLobby}
+                  disabled={returningToLobby}
+                >
+                  <ArrowLeft size={18} />
+                  {t(lang, 'backToLobby')}
+                </button>
+              )}
             </div>
           </section>
 
@@ -866,7 +987,9 @@ export default function HostView({
                       <span className="muted small-text">
                         <span
                           className="marker-dot marker-dot--sm"
-                          style={{ backgroundColor: item.fakeArtistColor }}
+                          style={{
+                            backgroundColor: sanitizeMarkerColor(item.fakeArtistColor),
+                          }}
                         />{' '}
                         {t(lang, 'fakeBadge')}: {item.fakeArtistName}
                       </span>

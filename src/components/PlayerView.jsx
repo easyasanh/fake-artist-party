@@ -22,7 +22,7 @@ import {
   loadSession,
   clearSession,
 } from '../net/roomClient';
-import { MARKER_COLORS, LOBBY_URL } from '../game/constants';
+import { MARKER_COLORS, LOBBY_URL, sanitizeMarkerColor } from '../game/constants';
 import { t } from '../i18n/translations';
 import LangToggle from './LangToggle';
 import DrawingCanvas from './DrawingCanvas';
@@ -35,6 +35,7 @@ export default function PlayerView({
   initialName = '',
   initialColor = '',
   fromLobby = false,
+  isEmbedded = false,
   onBackHome,
 }) {
   const saved = useRef(loadSession()).current;
@@ -43,10 +44,12 @@ export default function PlayerView({
     (initialRoomCode || saved?.roomCode || '').toUpperCase()
   );
   const [name, setName] = useState(initialName || saved?.name || '');
-  const [color, setColor] = useState(
-    initialColor ||
-      saved?.color ||
-      MARKER_COLORS[Math.floor(Math.random() * MARKER_COLORS.length)]
+  const [color, setColor] = useState(() =>
+    sanitizeMarkerColor(
+      initialColor ||
+        saved?.color ||
+        MARKER_COLORS[Math.floor(Math.random() * MARKER_COLORS.length)]
+    )
   );
   const [playerId] = useState(
     () => initialPid || saved?.playerId || generatePlayerId()
@@ -73,6 +76,7 @@ export default function PlayerView({
   const connectToRoom = (codeToJoin, playerName, playerColor, waitForHost = false) => {
     const cleanCode = codeToJoin.toUpperCase().trim();
     const cleanName = playerName.trim();
+    const safeColor = sanitizeMarkerColor(playerColor);
     if (!cleanCode || !cleanName) return;
 
     if (netRef.current) {
@@ -84,7 +88,7 @@ export default function PlayerView({
       roomCode: cleanCode,
       playerId,
       name: cleanName,
-      color: playerColor,
+      color: safeColor,
     });
 
     setJoined(true);
@@ -94,7 +98,7 @@ export default function PlayerView({
       roomCode: cleanCode,
       playerId,
       name: cleanName,
-      color: playerColor,
+      color: safeColor,
       waitForHost,
       onStatusChange: (nextStatus) => setStatus(nextStatus),
       onState: (nextState) => {
@@ -111,7 +115,7 @@ export default function PlayerView({
         }
         const base = msg?.lobbyUrl || LOBBY_URL;
         const targetRoom = msg?.roomCode || cleanCode;
-        const myColor = colorRef.current || playerColor;
+        const myColor = colorRef.current || safeColor;
         const myName = nameRef.current || cleanName;
         const url = `${base}/?room=${encodeURIComponent(targetRoom)}&pid=${encodeURIComponent(
           playerId
@@ -188,13 +192,15 @@ export default function PlayerView({
   if (!joined) {
     return (
       <div className="phone-shell">
-        <header className="phone-topbar">
-          <button type="button" className="icon-btn" onClick={onBackHome}>
-            <ArrowLeft size={18} />
-            <span>{t(lang, 'backHome')}</span>
-          </button>
-          <LangToggle lang={lang} onChange={onLangChange} compact />
-        </header>
+        {!isEmbedded && (
+          <header className="phone-topbar">
+            <button type="button" className="icon-btn" onClick={onBackHome}>
+              <ArrowLeft size={18} />
+              <span>{t(lang, 'backHome')}</span>
+            </button>
+            <LangToggle lang={lang} onChange={onLangChange} compact />
+          </header>
+        )}
 
         <main className="phone-join-card">
           <div className="phone-join-header">
@@ -232,7 +238,7 @@ export default function PlayerView({
             <div className="field">
               <span>{t(lang, 'pickColor')}</span>
               <div className="color-picker">
-                {MARKER_COLORS.slice(0, 7).map((c) => (
+                {MARKER_COLORS.slice(0, 6).map((c) => (
                   <button
                     key={c}
                     type="button"
@@ -313,8 +319,11 @@ export default function PlayerView({
   }
 
   const me = gameState.me || { id: playerId, name, color, score: 0 };
-  const myColor = me.color || color;
+  const myColor = sanitizeMarkerColor(me.color || color);
   const round = gameState.round;
+  const isParticipant = round
+    ? round.isParticipant ?? (round.turnOrder || []).includes(me.id)
+    : true;
   const activeDrawer = round?.activeDrawerId
     ? gameState.players.find((p) => p.id === round.activeDrawerId)
     : null;
@@ -328,34 +337,56 @@ export default function PlayerView({
 
   return (
     <div className="phone-shell">
-      {/* Compact Phone Header */}
-      <header className="phone-topbar">
-        <div className="phone-identity">
-          <span className="marker-dot" style={{ backgroundColor: myColor }} />
-          <span className="phone-identity__name">{me.name}</span>
-          <span className="score-pill">{me.score} {t(lang, 'pts')}</span>
-        </div>
-
-        <div className="phone-topbar__right">
-          <span
-            className={`conn-dot ${status === 'connected' ? 'is-online' : 'is-warn'}`}
-            title={status === 'connected' ? t(lang, 'connected') : t(lang, 'reconnecting')}
-          >
-            {status === 'connected' ? <Wifi size={14} /> : <WifiOff size={14} />}
+      {/* Embedded inline compact score & marker bar (always visible inside lobby iframe) */}
+      {isEmbedded ? (
+        <div className="phone-inline-bar">
+          <span className="phone-inline-pill">
+            <span className="marker-dot" style={{ backgroundColor: myColor }} />
+            <span>{t(lang, 'yourMarker')}</span>
           </span>
-          <LangToggle lang={lang} onChange={onLangChange} compact />
-          {!fromLobby && (
-            <button
-              type="button"
-              className="icon-btn icon-btn--only"
-              onClick={handleLeave}
-              title={t(lang, 'leaveRoom')}
+          <div className="phone-inline-right">
+            <span className="score-pill">
+              {me.score} {t(lang, 'pts')}
+            </span>
+            <span
+              className={`conn-dot ${status === 'connected' ? 'is-online' : 'is-warn'}`}
+              title={status === 'connected' ? t(lang, 'connected') : t(lang, 'reconnecting')}
             >
-              <LogOut size={16} />
-            </button>
-          )}
+              {status === 'connected' ? <Wifi size={13} /> : <WifiOff size={13} />}
+            </span>
+          </div>
         </div>
-      </header>
+      ) : (
+        <header className="phone-topbar">
+          <div className="phone-identity">
+            <span className="marker-dot" style={{ backgroundColor: myColor }} />
+            <span className="phone-identity__name">{me.name}</span>
+            <span className="score-pill">
+              {me.score} {t(lang, 'pts')}
+            </span>
+          </div>
+
+          <div className="phone-topbar__right">
+            <span
+              className={`conn-dot ${status === 'connected' ? 'is-online' : 'is-warn'}`}
+              title={status === 'connected' ? t(lang, 'connected') : t(lang, 'reconnecting')}
+            >
+              {status === 'connected' ? <Wifi size={14} /> : <WifiOff size={14} />}
+            </span>
+            <LangToggle lang={lang} onChange={onLangChange} compact />
+            {!fromLobby && (
+              <button
+                type="button"
+                className="icon-btn icon-btn--only"
+                onClick={handleLeave}
+                title={t(lang, 'leaveRoom')}
+              >
+                <LogOut size={16} />
+              </button>
+            )}
+          </div>
+        </header>
+      )}
 
       {/* PHASE: LOBBY */}
       {gameState.phase === 'lobby' && (
@@ -363,19 +394,18 @@ export default function PlayerView({
           <div className="phone-lobby-card">
             <div
               className="marker-preview"
-              style={{
-                backgroundColor: myColor,
-                boxShadow: `0 0 32px ${myColor}55`,
-              }}
+              style={{ backgroundColor: myColor }}
             >
               <Palette size={32} color="#fff" />
             </div>
             <h2>{t(lang, 'readyInLobby')}</h2>
             <p className="muted">{t(lang, 'waitingForHostStart')}</p>
-            <div className="room-pill">
-              <span>{t(lang, 'roomCode')}</span>
-              <strong>{gameState.roomCode}</strong>
-            </div>
+            {!isEmbedded && (
+              <div className="room-pill">
+                <span>{t(lang, 'roomCode')}</span>
+                <strong>{gameState.roomCode}</strong>
+              </div>
+            )}
           </div>
         </main>
       )}
@@ -383,103 +413,112 @@ export default function PlayerView({
       {/* PHASE: DRAWING */}
       {gameState.phase === 'drawing' && round && (
         <main className="phone-content phone-drawing">
-          {/* Role & Secret Word Card (tap to hide/show) */}
-          <button
-            type="button"
-            className={`role-card ${round.isFake ? 'role-card--fake' : 'role-card--real'} ${
-              roleHidden ? 'is-hidden' : ''
-            }`}
-            onClick={() => setRoleHidden((prev) => !prev)}
-          >
-            <div className="role-card__top">
-              <span className="category-chip">{categoryLabel}</span>
-              <span className="role-card__toggle">
-                {roleHidden ? <Eye size={15} /> : <EyeOff size={15} />}
-                {roleHidden ? t(lang, 'tapToReveal') : t(lang, 'tapToHide')}
-              </span>
-            </div>
-
-            {roleHidden ? (
-              <div className="role-card__masked">{t(lang, 'roleHidden')}</div>
-            ) : round.isFake ? (
-              <div className="role-card__body">
-                <div className="role-card__fake-title">{t(lang, 'youAreFakeTitle')}</div>
-                <p className="role-card__sub">{t(lang, 'youAreFakeSub')}</p>
+          {!isParticipant ? (
+            <div className="status-card">
+              <Palette size={34} className="text-gold" />
+              <h2>{t(lang, 'spectatingTitle')}</h2>
+              <p className="muted">{t(lang, 'spectatingSub')}</p>
+              <div className="phone-mini-canvas">
+                <DrawingCanvas strokes={round.strokes || []} strokeWidth={10} />
               </div>
-            ) : (
-              <div className="role-card__body">
-                <div className="role-card__word-label">{t(lang, 'secretWordLabel')}</div>
-                <div className="role-card__word">
-                  {round.secretWord?.[lang] || round.secretWord?.en}
+            </div>
+          ) : (
+            <>
+              {/* Role & Secret Word Card (tap to hide/show) */}
+              <button
+                type="button"
+                className={`role-card ${round.isFake ? 'role-card--fake' : 'role-card--real'} ${
+                  roleHidden ? 'is-hidden' : ''
+                }`}
+                onClick={() => setRoleHidden((prev) => !prev)}
+              >
+                <div className="role-card__top">
+                  <span className="category-chip">{categoryLabel}</span>
+                  <span className="role-card__toggle">
+                    {roleHidden ? <Eye size={15} /> : <EyeOff size={15} />}
+                    {roleHidden ? t(lang, 'tapToReveal') : t(lang, 'tapToHide')}
+                  </span>
                 </div>
+
+                {roleHidden ? (
+                  <div className="role-card__masked">{t(lang, 'roleHidden')}</div>
+                ) : round.isFake ? (
+                  <div className="role-card__body">
+                    <div className="role-card__fake-title">{t(lang, 'youAreFakeTitle')}</div>
+                    <p className="role-card__sub">{t(lang, 'youAreFakeSub')}</p>
+                  </div>
+                ) : (
+                  <div className="role-card__body">
+                    <div className="role-card__word-label">{t(lang, 'secretWordLabel')}</div>
+                    <div className="role-card__word">
+                      {round.secretWord?.[lang] || round.secretWord?.en}
+                    </div>
+                  </div>
+                )}
+              </button>
+
+              {/* Turn Banner */}
+              <div
+                className={`turn-banner ${round.isMyTurn ? 'turn-banner--mine' : ''}`}
+              >
+                {round.isMyTurn ? (
+                  <>
+                    <Sparkles size={18} />
+                    <span>{t(lang, 'yourTurnDraw')}</span>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className="marker-dot"
+                      style={{
+                        backgroundColor: sanitizeMarkerColor(activeDrawer?.color || '#2563EB'),
+                      }}
+                    />
+                    <span>{t(lang, 'waitForTurn', { name: activeDrawer?.name || '...' })}</span>
+                  </>
+                )}
               </div>
-            )}
-          </button>
 
-          {/* Turn Banner */}
-          <div
-            className={`turn-banner ${round.isMyTurn ? 'turn-banner--mine' : ''}`}
-            style={
-              round.isMyTurn
-                ? { borderColor: myColor, backgroundColor: `${myColor}22` }
-                : undefined
-            }
-          >
-            {round.isMyTurn ? (
-              <>
-                <Sparkles size={18} style={{ color: myColor }} />
-                <span>{t(lang, 'yourTurnDraw')}</span>
-              </>
-            ) : (
-              <>
-                <span
-                  className="marker-dot"
-                  style={{ backgroundColor: activeDrawer?.color || '#94A3B8' }}
+              {/* Shared Live Drawing Canvas */}
+              <div className="phone-canvas-wrap">
+                <DrawingCanvas
+                  strokes={round.strokes || []}
+                  draftStroke={draftStroke}
+                  activeColor={myColor}
+                  interactive={round.isMyTurn}
+                  onStrokeComplete={(pts) => setDraftStroke(pts)}
+                  strokeWidth={11}
                 />
-                <span>{t(lang, 'waitForTurn', { name: activeDrawer?.name || '...' })}</span>
-              </>
-            )}
-          </div>
+              </div>
 
-          {/* Shared Live Drawing Canvas */}
-          <div className="phone-canvas-wrap">
-            <DrawingCanvas
-              strokes={round.strokes || []}
-              draftStroke={draftStroke}
-              activeColor={myColor}
-              interactive={round.isMyTurn}
-              onStrokeComplete={(pts) => setDraftStroke(pts)}
-              strokeWidth={11}
-            />
-          </div>
-
-          {/* Drawing Action Footer */}
-          {round.isMyTurn && (
-            <div className="draw-actions">
-              {draftStroke ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn--ghost btn--lg"
-                    onClick={() => setDraftStroke(null)}
-                  >
-                    <RotateCcw size={18} />
-                    {t(lang, 'redrawStroke')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--primary btn--lg"
-                    style={{ backgroundColor: myColor }}
-                    onClick={handleConfirmStroke}
-                  >
-                    <Check size={18} />
-                    {t(lang, 'confirmStroke')}
-                  </button>
-                </>
-              ) : (
-                <p className="draw-hint">{t(lang, 'drawHint')}</p>
+              {/* Drawing Action Footer */}
+              {round.isMyTurn && (
+                <div className="draw-actions">
+                  {draftStroke ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--lg"
+                        onClick={() => setDraftStroke(null)}
+                      >
+                        <RotateCcw size={18} />
+                        {t(lang, 'redrawStroke')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--lg"
+                        onClick={handleConfirmStroke}
+                      >
+                        <Check size={18} />
+                        {t(lang, 'confirmStroke')}
+                      </button>
+                    </>
+                  ) : (
+                    <p className="draw-hint">{t(lang, 'drawHint')}</p>
+                  )}
+                </div>
               )}
-            </div>
+            </>
           )}
         </main>
       )}
@@ -488,7 +527,7 @@ export default function PlayerView({
       {gameState.phase === 'voting' && round && (
         <main className="phone-content">
           <div className="phone-section-head">
-            <Vote size={22} className="text-accent" />
+            <Vote size={22} className="text-gold" />
             <h2>{t(lang, 'votePhaseTitle')}</h2>
           </div>
 
@@ -496,7 +535,13 @@ export default function PlayerView({
             <DrawingCanvas strokes={round.strokes || []} strokeWidth={10} />
           </div>
 
-          {round.myVote ? (
+          {!isParticipant ? (
+            <div className="status-card">
+              <Sparkles size={30} className="text-gold" />
+              <h3>{t(lang, 'spectatingTitle')}</h3>
+              <p className="muted">{t(lang, 'spectatingSub')}</p>
+            </div>
+          ) : round.myVote ? (
             <div className="vote-locked-card">
               <Check size={32} className="text-success" />
               <h3>{t(lang, 'voteSubmitted')}</h3>
@@ -526,7 +571,7 @@ export default function PlayerView({
                       >
                         <span
                           className="marker-dot marker-dot--lg"
-                          style={{ backgroundColor: p.color }}
+                          style={{ backgroundColor: sanitizeMarkerColor(p.color) }}
                         />
                         <span className="vote-card__name">{p.name}</span>
                       </button>
@@ -554,13 +599,17 @@ export default function PlayerView({
                 </div>
               ) : (
                 <form onSubmit={handleSubmitGuess} className="guess-form">
-                  <input
-                    type="text"
-                    value={guessText}
-                    onChange={(e) => setGuessText(e.target.value.slice(0, 60))}
-                    autoFocus
-                    required
-                  />
+                  <label className="field" htmlFor="fake-guess-input">
+                    <span>{t(lang, 'guessInputLabel')}</span>
+                    <input
+                      id="fake-guess-input"
+                      type="text"
+                      value={guessText}
+                      onChange={(e) => setGuessText(e.target.value.slice(0, 60))}
+                      autoFocus
+                      required
+                    />
+                  </label>
                   <button
                     type="submit"
                     className="btn btn--primary btn--lg btn--block"
@@ -574,7 +623,7 @@ export default function PlayerView({
             </div>
           ) : (
             <div className="status-card">
-              <AlertTriangle size={36} className="text-warning" />
+              <AlertTriangle size={36} className="text-gold" />
               <h2>{t(lang, 'caughtTitle')}</h2>
               <p className="muted">
                 {t(lang, 'lastChancePrompt', { name: fakeArtist?.name || '...' })}
@@ -591,7 +640,7 @@ export default function PlayerView({
           <div className="result-phone-card">
             <span className="category-chip">{categoryLabel}</span>
             <div className="result-word-box">
-              <div className="muted">{t(lang, 'secretWordWas')}</div>
+              <div className="result-word-box__label">{t(lang, 'secretWordWas')}</div>
               <div className="result-word-box__text">
                 {round.secretWord?.[lang] || round.secretWord?.en}
               </div>
@@ -602,7 +651,7 @@ export default function PlayerView({
                 <span className="badge badge--fake">{t(lang, 'fakeBadge')}</span>
                 <span
                   className="marker-dot"
-                  style={{ backgroundColor: fakeArtist.color }}
+                  style={{ backgroundColor: sanitizeMarkerColor(fakeArtist.color) }}
                 />
                 <strong>{fakeArtist.name}</strong>
               </div>

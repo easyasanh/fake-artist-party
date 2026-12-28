@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, pickDistinctColor } from './constants';
+import { DEFAULT_SETTINGS, pickDistinctColor, sanitizeMarkerColor } from './constants';
 import { pickRandomPrompt, CATEGORY_MAP } from '../data/prompts';
 
 function shuffle(arr) {
@@ -44,6 +44,7 @@ export function upsertPlayer(state, { playerId, name, color }) {
           ? {
               ...p,
               name: cleanName,
+              color: sanitizeMarkerColor(p.color),
               connected: true,
             }
           : p
@@ -142,7 +143,7 @@ export function submitStroke(state, playerId, points) {
   const stroke = {
     id: `s-${round.strokes.length + 1}-${Date.now()}`,
     playerId,
-    color: player?.color || '#2563EB',
+    color: sanitizeMarkerColor(player?.color || '#2563EB'),
     points,
   };
 
@@ -236,6 +237,12 @@ export function finalizeVoting(state) {
 
   // Strict plurality catches the Fake Artist
   const fakeArtistCaught = fakeVotes > 0 && fakeVotes > maxOtherVotes;
+  const maxAnyVotes = Math.max(0, ...Object.values(voteCounts));
+  const topVoteRecipients =
+    maxAnyVotes > 0
+      ? Object.values(voteCounts).filter((count) => count === maxAnyVotes).length
+      : 0;
+  const wasTie = !fakeArtistCaught && maxAnyVotes > 0 && topVoteRecipients > 1;
 
   if (fakeArtistCaught) {
     return {
@@ -245,6 +252,7 @@ export function finalizeVoting(state) {
         ...round,
         voteCounts,
         fakeArtistCaught: true,
+        wasTie: false,
       },
     };
   }
@@ -259,6 +267,7 @@ export function finalizeVoting(state) {
     ...round,
     voteCounts,
     fakeArtistCaught: false,
+    wasTie,
     outcome: 'escaped',
     pointsAwarded,
   };
@@ -392,6 +401,7 @@ export function buildPlayerView(state, playerId) {
   let roundView = null;
   if (round) {
     const cat = CATEGORY_MAP[round.prompt.category] || CATEGORY_MAP.all;
+    const isParticipant = round.turnOrder.includes(playerId);
     roundView = {
       category: {
         id: cat.id,
@@ -399,9 +409,13 @@ export function buildPlayerView(state, playerId) {
         en: cat.en,
         fr: cat.fr,
       },
-      // NEVER send the secret word to the Fake Artist while drawing, voting, or before they guess!
-      secretWord: !isFake || revealSecret ? { en: round.prompt.en, fr: round.prompt.fr } : null,
-      isFake,
+      // NEVER send the secret word to the Fake Artist (or late spectators) while drawing, voting, or before guess!
+      secretWord:
+        (isParticipant && !isFake) || revealSecret
+          ? { en: round.prompt.en, fr: round.prompt.fr }
+          : null,
+      isFake: isParticipant && isFake,
+      isParticipant,
       turnOrder: round.turnOrder,
       strokesPerPlayer: round.strokesPerPlayer,
       currentTurnIndex: round.currentTurnIndex,
@@ -409,10 +423,12 @@ export function buildPlayerView(state, playerId) {
       isMyTurn: state.phase === 'drawing' && activeDrawerId === playerId,
       strokes: round.strokes,
       myVote: round.votes?.[playerId] || null,
+      votes: revealFakeArtist ? round.votes || {} : null,
       votesCastCount: Object.keys(round.votes || {}).length,
       totalVoters: round.turnOrder.length,
       fakeArtistId: revealFakeArtist ? round.fakeArtistId : null,
       voteCounts: revealFakeArtist ? round.voteCounts : null,
+      wasTie: revealFakeArtist ? Boolean(round.wasTie) : false,
       fakeGuess: round.fakeGuess || null,
       outcome: round.outcome || null,
       pointsAwarded: round.pointsAwarded || {},

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Monitor, Smartphone, Palette } from 'lucide-react';
 import { getInitialLang, saveLang, t } from './i18n/translations';
 import LangToggle from './components/LangToggle';
@@ -13,7 +13,8 @@ function parseUrlParams() {
   const name = params.get('name') || '';
   const color = params.get('color') || '';
   const fromLobby = params.get('from') === 'lobby';
-  return { host, room, pid, name, color, fromLobby };
+  const embed = params.get('embed') === '1';
+  return { host, room, pid, name, color, fromLobby, embed };
 }
 
 export default function App() {
@@ -25,6 +26,17 @@ export default function App() {
     if (url.room) return 'player';
     return 'landing';
   });
+
+  useEffect(() => {
+    const onMsg = (e) => {
+      if (e.data?.type === 'HARIZ_SET_LANG' && (e.data.lang === 'en' || e.data.lang === 'fr')) {
+        setLang(e.data.lang);
+        saveLang(e.data.lang);
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
 
   const handleLangChange = (nextLang) => {
     setLang(nextLang);
@@ -38,6 +50,7 @@ export default function App() {
         onLangChange={handleLangChange}
         initialRoomCode={url.room}
         fromLobby={url.fromLobby}
+        isEmbedded={url.embed}
       />
     );
   }
@@ -52,6 +65,7 @@ export default function App() {
         initialName={url.name}
         initialColor={url.color}
         fromLobby={url.fromLobby}
+        isEmbedded={url.embed}
         onBackHome={() => setMode('landing')}
       />
     );
@@ -72,10 +86,10 @@ export default function App() {
       <main className="landing-main">
         <div className="landing-hero">
           <div className="hero-strokes" aria-hidden="true">
-            <span style={{ background: '#E11D48' }} />
+            <span style={{ background: '#D64545' }} />
             <span style={{ background: '#2563EB' }} />
-            <span style={{ background: '#059669' }} />
-            <span style={{ background: '#EA580C' }} />
+            <span style={{ background: '#2EC4B6' }} />
+            <span style={{ background: '#E59F3C' }} />
             <span style={{ background: '#7C3AED' }} />
           </div>
           <h1>{t(lang, 'appTitle')}</h1>
