@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import QRCode from 'qrcode';
 import {
   Play,
@@ -251,6 +251,24 @@ export default function HostView({
     }));
   };
 
+  const autoStartedRef = useRef(false);
+  const expectedPlayers = useMemo(() => {
+    if (typeof window === 'undefined') return 0;
+    return Number(new URLSearchParams(window.location.search).get('expected')) || 0;
+  }, []);
+
+  useEffect(() => {
+    if (!isEmbedded || autoStartedRef.current || gameState.phase !== 'lobby') return undefined;
+    const minNeeded = Math.max(MIN_PLAYERS, expectedPlayers);
+    if (gameState.players.length < minNeeded) return undefined;
+    const timer = setTimeout(() => {
+      if (autoStartedRef.current || stateRef.current.phase !== 'lobby') return;
+      autoStartedRef.current = true;
+      updateState((prev) => startNewRound(prev));
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [isEmbedded, expectedPlayers, gameState.phase, gameState.players.length, updateState]);
+
   const handlePlayAgain = () => {
     matchCounterRef.current += 1;
     updateState((prev) => resetToLobby(prev));
@@ -348,8 +366,12 @@ export default function HostView({
 
       {/* PHASE: LOBBY */}
       {phase === 'lobby' && (
-        <main className={`host-lobby ${isEmbedded ? 'host-lobby--embedded' : ''}`}>
-          {/* Left Column: QR Join (standalone only) + Settings */}
+        <main
+          className={`host-lobby ${isEmbedded ? 'host-lobby--embedded' : ''}`}
+          style={isEmbedded ? { gridTemplateColumns: '1fr', maxWidth: 680, margin: '0 auto', width: '100%' } : undefined}
+        >
+          {/* Left Column: QR Join + Settings (standalone only; Lobby already sets these when embedded) */}
+          {!isEmbedded && (
           <section className="host-lobby__left">
             {!isEmbedded && (
               <div className="panel qr-panel">
@@ -430,6 +452,7 @@ export default function HostView({
               </div>
             </div>
           </section>
+          )}
 
           {/* Right Column: Players + Start */}
           <section className="host-lobby__right panel">
